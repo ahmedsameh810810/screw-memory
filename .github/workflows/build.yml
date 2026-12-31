@@ -17,8 +17,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -28,6 +26,7 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls -la "$ANDROID_HOME" 2>&1 | head -20
           ls "$ANDROID_HOME/platforms" 2>/dev/null
+          echo "::warning title=env::gradle=$(gradle --version 2>&1 | grep -i '^Gradle' | head -1) | ANDROID_HOME=$ANDROID_HOME | platforms=$(ls $ANDROID_HOME/platforms 2>/dev/null | tr '\n' ',') | java=$(java -version 2>&1 | head -1)"
 
       - name: Build debug APK
         run: |
@@ -37,8 +36,8 @@ jobs:
       - name: Report failure
         if: failure()
         run: |
-          MSG=$(grep -i -m1 -A3 "What went wrong" build.log | tr '\n' ' ' | head -c 900)
-          [ -z "$MSG" ] && MSG=$(tail -n 25 build.log | tr '\n' ' ' | head -c 900)
+          MSG=$(grep -i -m1 -A6 -E "What went wrong|FAILURE:|Plugin \[id|Could not find|SDK location|Minimum supported" build.log 2>/dev/null | tr '\n' ' ' | head -c 900)
+          [ -z "$MSG" ] && MSG=$(head -40 build.log 2>/dev/null | tr '\n' ' ' | head -c 900)
           echo "::error title=gradle::$MSG"
           exit 1
 
