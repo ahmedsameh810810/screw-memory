@@ -61,6 +61,9 @@ public class OverlayService extends Service {
     private List<TableMap.Slot> slots = new ArrayList<>();
     private int frameW = 1280, frameH = 720;
     private volatile long lastFrameAt = 0;
+    private volatile java.util.Set<String> prevKeys = new java.util.HashSet<>();
+    private volatile boolean reportedSizes = false;
+    private android.os.Handler toastHandler;
     private int screenW = 1080, screenH = 1920;
 
     private String swapFirst = null;
@@ -121,12 +124,20 @@ public class OverlayService extends Service {
         CardDetector.Result r = CardDetector.detect(argb, w, h);
         if (r.black) { slots = new ArrayList<>(); lastFrameAt = 0; if (layer != null) layer.postInvalidate(); return; }
         List<TableMap.Slot> now = TableMap.map(r);
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (TableMap.Slot s : now) if (s.player >= 0) keys.add(key(s.player, s.index));
+
+        // hand cards all have the same size; the little cards in the trick pile do not.
+        // Anything clearly smaller than the typical card is a played card, not a hand card.
+        int medianW = medianWidth(now);
+
         slots = now;
         lastFrameAt = System.currentTimeMillis();
         if (running) {
             for (TableMap.Slot s : now) {
                 if (s.player < 0) continue;          // the card played in the middle is already visible
                 if (!s.card.faceUp) continue;
+                if (medianW > 0 && s.card.w < medianW * 0.75f) continue;   // trick-pile card
                 String key = key(s.player, s.index);
                 if (known.containsKey(key)) continue;
                 try {
@@ -136,10 +147,19 @@ public class OverlayService extends Service {
                 } catch (Exception ignored) { }
             }
         }
+        prevKeys = keys;
         if (layer != null) layer.postInvalidate();
     }
 
     private static String key(int p, int i) { return p + ":" + i; }
+
+    private static int medianWidth(List<TableMap.Slot> list) {
+        List<Integer> ws = new ArrayList<>();
+        for (TableMap.Slot s : list) if (s.player >= 0) ws.add(s.card.w);
+        if (ws.isEmpty()) return 0;
+        java.util.Collections.sort(ws);
+        return ws.get(ws.size() / 2);
+    }
 
     // ---------- the drawing layer ----------
 
@@ -153,7 +173,16 @@ public class OverlayService extends Service {
             // positions are not trustworthy any more
             if (lastFrameAt == 0 || System.currentTimeMillis() - lastFrameAt > 1200) return;
             if (slots == null || slots.isEmpty()) return;
-            float k = screenW / (float) frameW;
+            int vw = getWidth(), vh = getHeight();
+            if (vw <= 0 || vh <= 0 || frameW <= 0 || frameH <= 0) return;
+            if (!reportedSizes) {
+                reportedSizes = true;
+                android.util.Log.i("ScrewMemory", "frame=" + frameW + "x" + frameH
+                        + " view=" + vw + "x" + vh + " kx=" + (vw / (float) frameW) + " ky=" + (vh / (float) frameH));
+                toast("فريم " + frameW + "×" + frameH + " · شاشة " + vw + "×" + vh);
+            }
+            float kx = vw / (float) frameW;
+            float ky = vh / (float) frameH;
             RectF dst = new RectF();
             for (TableMap.Slot s : slots) {
                 if (s.player < 0) continue;
@@ -161,9 +190,11 @@ public class OverlayService extends Service {
                 // A lifted / moved / revealed / emptied slot is simply not drawn on.
                 if (s.card.faceUp) continue;
                 if (s.card.w <= 0 || s.card.h <= 0) continue;
-                Bitmap b = known.get(key(s.player, s.index));
+                String kk = key(s.player, s.index);
+                if (!prevKeys.contains(kk)) continue;      // seen face down on two frames in a row
+                Bitmap b = known.get(kk);
                 if (b == null) continue;
-                dst.set(s.card.x * k, s.card.y * k, (s.card.x + s.card.w) * k, (s.card.y + s.card.h) * k);
+                dst.set(s.card.x * kx, s.card.y * ky, (s.card.x + s.card.w) * kx, (s.card.y + s.card.h) * ky);
                 canvas.drawBitmap(b, null, dst, paint);
             }
         }
@@ -171,8 +202,10 @@ public class OverlayService extends Service {
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (mode == 0) return false;
             if (e.getAction() != MotionEvent.ACTION_UP) return true;
-            float k = screenW / (float) frameW;
-            float fx = e.getX() / k, fy = e.getY() / k;
+            int vw = getWidth(), vh = getHeight();
+            if (vw <= 0 || vh <= 0 || frameW <= 0 || frameH <= 0) return true;
+            float fx = e.getX() * frameW / (float) vw;
+            float fy = e.getY() * frameH / (float) vh;
             TableMap.Slot hit = null;
             for (TableMap.Slot s : slots) {
                 if (s.player < 0) continue;
@@ -248,8 +281,8 @@ public class OverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         bubbleParams.gravity = Gravity.TOP | Gravity.START;
-        bubbleParams.x = screenW - size - dp(8);
-        bubbleParams.y = dp(120);
+        bubbleParams.x = Math.max(dp(8), screenW - size - dp(20));
+        bubbleParams.y = dp(140);
         bubble.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY; int startX, startY; long downAt; boolean moved; final android.os.Handler h = new android.os.Handler();
             Runnable longPress;
@@ -266,8 +299,10 @@ public class OverlayService extends Service {
                         int dx = (int) (e.getRawX() - downX), dy = (int) (e.getRawY() - downY);
                         if (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6)) moved = true;
                         if (moved) {
-                            bubbleParams.x = Math.max(0, startX + dx);
-                            bubbleParams.y = Math.max(0, startY + dy);
+                            int maxX = Math.max(0, screenW - bubbleParams.width - dp(8));
+                            int maxY = Math.max(0, screenH - bubbleParams.height - dp(8));
+                            bubbleParams.x = Math.min(maxX, Math.max(dp(4), startX + dx));
+                            bubbleParams.y = Math.min(maxY, Math.max(dp(4), startY + dy));
                             try { wm.updateViewLayout(bubble, bubbleParams); } catch (Exception ignored) { }
                         }
                         return true;
@@ -306,7 +341,7 @@ public class OverlayService extends Service {
                         : WindowManager.LayoutParams.TYPE_PHONE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         menuParams.gravity = Gravity.TOP | Gravity.START;
-        menuParams.x = Math.max(0, bubbleParams.x - dp(150));
+        menuParams.x = Math.max(dp(4), Math.min(bubbleParams.x, screenW - dp(210)));
         menuParams.y = bubbleParams.y + dp(56);
         wm.addView(menu, menuParams);
     }
@@ -327,17 +362,15 @@ public class OverlayService extends Service {
         menu = null;
     }
 
-    private void flash(String msg) {
-        // tiny transient toast on the bubble, no window of its own
-        if (bubble == null || bubble.getChildCount() == 0) return;
-        View child = bubble.getChildAt(0);
-        if (child instanceof TextView) {
-            TextView t = (TextView) child;
-            t.setTextSize(10);
-            t.setText(msg);
-            t.postDelayed(() -> { if (t != null) { t.setTextSize(18); t.setText("س"); } }, 1400);
-        }
+    private void toast(final String msg) {
+        if (toastHandler == null) toastHandler = new android.os.Handler(getMainLooper());
+        toastHandler.post(() -> {
+            try { android.widget.Toast.makeText(getApplicationContext(), msg, android.widget.Toast.LENGTH_SHORT).show(); }
+            catch (Exception ignored) { }
+        });
     }
+
+    private void flash(String msg) { toast(msg); }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
