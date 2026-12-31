@@ -60,6 +60,7 @@ public class OverlayService extends Service {
     private final Map<String, Bitmap> known = new HashMap<>();
     private List<TableMap.Slot> slots = new ArrayList<>();
     private int frameW = 1280, frameH = 720;
+    private volatile long lastFrameAt = 0;
     private int screenW = 1080, screenH = 1920;
 
     private String swapFirst = null;
@@ -118,9 +119,10 @@ public class OverlayService extends Service {
         frameW = w;
         frameH = h;
         CardDetector.Result r = CardDetector.detect(argb, w, h);
-        if (r.black) return;
+        if (r.black) { slots = new ArrayList<>(); lastFrameAt = 0; if (layer != null) layer.postInvalidate(); return; }
         List<TableMap.Slot> now = TableMap.map(r);
         slots = now;
+        lastFrameAt = System.currentTimeMillis();
         if (running) {
             for (TableMap.Slot s : now) {
                 if (s.player < 0) continue;          // the card played in the middle is already visible
@@ -146,12 +148,19 @@ public class OverlayService extends Service {
         CardLayer(Context c) { super(c); }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (slots == null || slots.isEmpty() || !running) return;
+            if (!running) return;
+            // nothing is drawn from a stale frame: if the capture stalled, the last known
+            // positions are not trustworthy any more
+            if (lastFrameAt == 0 || System.currentTimeMillis() - lastFrameAt > 1200) return;
+            if (slots == null || slots.isEmpty()) return;
             float k = screenW / (float) frameW;
             RectF dst = new RectF();
             for (TableMap.Slot s : slots) {
                 if (s.player < 0) continue;
-                if (s.card.faceUp) continue;                       // it is visible: leave the real card
+                // draw only when THIS frame still shows a face-down card in exactly this slot.
+                // A lifted / moved / revealed / emptied slot is simply not drawn on.
+                if (s.card.faceUp) continue;
+                if (s.card.w <= 0 || s.card.h <= 0) continue;
                 Bitmap b = known.get(key(s.player, s.index));
                 if (b == null) continue;
                 dst.set(s.card.x * k, s.card.y * k, (s.card.x + s.card.w) * k, (s.card.y + s.card.h) * k);
