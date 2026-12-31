@@ -44,7 +44,7 @@ main{flex:1;overflow-y:auto;padding:6px 7px 6px;display:flex;flex-direction:colu
 .pname b{font-weight:600;color:var(--ink)}
 .player.me .pname b{color:var(--gold)}
 .pname .cnt{margin-inline-start:auto;font-size:10.5px;opacity:.8}
-.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;direction:ltr}
 .slot{
   position:relative;aspect-ratio:.68;border-radius:11px;
   background:rgba(255,255,255,.05);border:1.5px dashed rgba(255,255,255,.16);
@@ -61,6 +61,7 @@ main{flex:1;overflow-y:auto;padding:6px 7px 6px;display:flex;flex-direction:colu
 .slot .r{font-size:clamp(15px,4.4vw,22px);line-height:1;font-weight:800;letter-spacing:-.5px}
 .slot .s{font-size:clamp(12px,3.2vw,16px);line-height:1.05;margin-top:1px}
 .slot.pick{outline:3px solid var(--gold);outline-offset:2px}
+.slot img.ci{width:100%;height:100%;object-fit:cover;border-radius:9px;display:block}
 .slot.swap-a{background:rgba(226,192,96,.28);border:1.5px solid var(--gold);color:var(--gold)}
 .player.me .slot .r{font-size:clamp(17px,4.8vw,24px)}
 .player.me .slot .s{font-size:clamp(13px,3.5vw,18px)}
@@ -108,6 +109,9 @@ footer{display:none;padding:0 14px calc(8px + env(safe-area-inset-bottom));font-
 #sheet .acts .danger{color:#ff8d8d;background:rgba(255,80,80,.12)}
 .addp{background:transparent;border:1.5px dashed rgba(255,255,255,.18);border-radius:14px;padding:11px;font-size:12.5px;color:rgba(244,241,230,.6)}
 .addp:active{background:rgba(255,255,255,.06)}
+.cap{margin:0 8px 4px;padding:5px 9px;border-radius:9px;font-size:11px;line-height:1.35;text-align:center}
+.cap.bad{background:rgba(255,80,80,.18);color:#ffb3b3;border:1px solid rgba(255,80,80,.35)}
+.cap.ok{background:rgba(120,220,160,.12);color:#9fe0bb;border:1px solid rgba(120,220,160,.28)}
 #toast{
   position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);
   background:rgba(0,0,0,.82);border:1px solid rgba(255,255,255,.14);color:var(--ink);
@@ -131,6 +135,7 @@ footer{display:none;padding:0 14px calc(8px + env(safe-area-inset-bottom));font-
   <button class="pill" id="swapBtn" title="تبديل">⇄ تبديل</button>
   <button class="pill" id="newBtn">جولة جديدة</button>
 </header>
+<div id="cap" class="cap" style="display:none"></div>
 <main>
   <div id="ground">
     <div id="gslot" class="slot" data-g="1">؟</div>
@@ -190,7 +195,9 @@ let toastT;
 function toast(m){ const t=$('#toast'); t.textContent=m; t.classList.add('on'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('on'),1500); }
 
 function cardHTML(c){
-  return c?`<span class="r">${c.r}</span><span class="s">${c.s}</span>`:'؟';
+  if(!c) return '؟';
+  if(c.img) return `<img class="ci" src="${c.img}" alt="">`;
+  return `<span class="r">${c.r}</span><span class="s">${c.s}</span>`;
 }
 function render(){
   const t=$('#table'); t.innerHTML='';
@@ -309,6 +316,8 @@ function flash(target){
 function clearCard(){
   if(!pending) return;
   snap();
+  S.blocked=S.blocked||{};
+  if(pending.type==='ground') S.blocked['g']=1; else S.blocked[pending.p+':'+pending.i]=1;
   if(pending.type==='ground') S.ground=null;
   else S.players[pending.p].cards[pending.i]=null;
   save(); closeSheet(); render();
@@ -317,12 +326,35 @@ function newRound(){
   if(!confirm('جولة جديدة؟ الكروت المسجلة هتتمسح.')) return;
   snap();
   S.players.forEach(p=>p.cards=[null,null,null,null]);
-  S.ground=null; swapMode=false; swapFirst=null; save(); render(); toast('جولة جديدة');
+  S.ground=null; swapMode=false; swapFirst=null; S.blocked={}; save(); render(); toast('جولة جديدة');
 }
 function startGame(n){
   S=blank(n); history=[]; save();
   $('#setup').style.display='none'; render();
 }
+/* hooks the native screen-capture side calls */
+window.onAutoCard=function(player,slot,dataUrl){
+  if(!S||!S.players[player]||!S.players[player].cards) return;
+  if(slot<0||slot>3) return;
+  if(S.players[player].cards[slot]) return;                 // already known: never overwrite
+  if(S.blocked && S.blocked[player+':'+slot]) return;       // he cleared it himself
+  snap();
+  S.players[player].cards[slot]={img:dataUrl};
+  save(); render(); flash({type:'slot',p:player,i:slot});
+};
+window.onAutoGround=function(dataUrl){
+  if(!S) return;
+  if(S.ground || (S.blocked && S.blocked['g'])) return;
+  snap(); S.ground={img:dataUrl}; save(); render();
+};
+window.onCaptureState=function(text,ok){
+  const el=document.getElementById('cap');
+  if(!el) return;
+  el.textContent=text;
+  el.className='cap '+(ok?'ok':'bad');
+  el.style.display='block';
+};
+
 /* wiring */
 $('#undoBtn').onclick=undo;
 $('#newBtn').onclick=newRound;
