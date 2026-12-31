@@ -17,24 +17,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - uses: android-actions/setup-android@v3
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
+      - name: Android SDK check
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls -la "$ANDROID_HOME" 2>&1 | head -20
+          ls "$ANDROID_HOME/platforms" 2>/dev/null
+
       - name: Build debug APK
         run: |
-          set +e
-          gradle assembleDebug --no-daemon --stacktrace > /tmp/build.log 2>&1
-          code=$?
-          {
-            echo "### Gradle tail"
-            echo '```'
-            grep -n -A 20 -E "What went wrong|error:|FAILURE|Caused by|Could not" /tmp/build.log | head -80
-            echo "=== head ==="
-            head -30 /tmp/build.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $code
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
+
+      - name: Report failure
+        if: failure()
+        run: |
+          MSG=$(grep -i -m1 -A3 "What went wrong" build.log | tr '\n' ' ' | head -c 900)
+          [ -z "$MSG" ] && MSG=$(tail -n 25 build.log | tr '\n' ' ' | head -c 900)
+          echo "::error title=gradle::$MSG"
+          exit 1
 
       - uses: actions/upload-artifact@v4
         if: success()
