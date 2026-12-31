@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.media.projection.MediaProjectionManager;
+import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -16,7 +18,8 @@ import android.widget.TextView;
 public class MainActivity extends Activity {
 
     private TextView status;
-    private Button allow, open, close;
+    private Button allow, open, close, captureBtn;
+    private static final int REQ_CAPTURE = 101;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -58,7 +61,14 @@ public class MainActivity extends Activity {
         });
         root.addView(allow);
 
-        open = mkButton("افتح النافذة", "#15553C", "#F4F1E6");
+        captureBtn = mkButton("١. اسمح بتصوير الشاشة", "#123F5A", "#CFE9F7");
+        captureBtn.setOnClickListener(v -> {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+        });
+        root.addView(captureBtn);
+
+        open = mkButton("٢. افتح النافذة", "#15553C", "#F4F1E6");
         open.setOnClickListener(v -> {
             Intent i = new Intent(this, OverlayService.class);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
@@ -77,6 +87,24 @@ public class MainActivity extends Activity {
         root.addView(close);
 
         setContentView(root);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_CAPTURE) {
+            if (res == RESULT_OK && data != null) {
+                OverlayService.projResultCode = res;
+                OverlayService.projResultData = data;
+                stopService(new Intent(this, OverlayService.class));
+                Intent i = new Intent(this, OverlayService.class);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+                status.postDelayed(this::refresh, 500);
+            } else {
+                status.setText("لازم توافق على تصوير الشاشة عشان الكشف يشتغل.");
+                status.setTextColor(Color.parseColor("#FFB3B3"));
+            }
+        }
     }
 
     private Button mkButton(String text, String bg, String fg) {
@@ -103,7 +131,10 @@ public class MainActivity extends Activity {
     private void refresh() {
         boolean can = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
         allow.setVisibility(can ? View.GONE : View.VISIBLE);
-        status.setText(can ? "الإذن تمام." : "لسه محتاج إذن «الظهور فوق التطبيقات».");
+        boolean cap = OverlayService.projResultData != null;
+        status.setText(can
+                ? (cap ? "الإذنين تمام — التصوير شغال." : "الظهور تمام. لسه محتاج إذن تصوير الشاشة.")
+                : "لسه محتاج إذن «الظهور فوق التطبيقات».");
         status.setTextColor(Color.parseColor(can ? "#7FD1A0" : "#FFB3B3"));
         open.setEnabled(can);
         open.setAlpha(can ? 1f : 0.4f);
