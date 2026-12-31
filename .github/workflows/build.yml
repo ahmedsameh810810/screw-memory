@@ -29,7 +29,9 @@ jobs:
           {
             echo "### Gradle tail"
             echo '```'
-            tail -70 /tmp/build.log
+            grep -n -A 20 -E "What went wrong|error:|FAILURE|Caused by|Could not" /tmp/build.log | head -80
+            echo "=== head ==="
+            head -30 /tmp/build.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code
