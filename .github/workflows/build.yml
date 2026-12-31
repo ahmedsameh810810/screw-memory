@@ -22,9 +22,20 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --stacktrace > /tmp/build.log 2>&1
+          code=$?
+          {
+            echo "### Gradle tail"
+            echo '```'
+            tail -70 /tmp/build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
 
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: screw-memory-apk
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -34,5 +45,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: app/build/outputs/apk/debug/app-debug.apk
-          body: |
-            ذاكرة السكرو — نافذة عائمة فوق لعبة السكرو.
