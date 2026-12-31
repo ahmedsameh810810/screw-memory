@@ -1,6 +1,15 @@
 package com.ahmed.screwmemory;
 
 import android.app.Notification;
+import android.content.Context;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.SystemClock;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.util.HashMap;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -33,6 +42,10 @@ public class OverlayService extends Service {
     private WebView web;
     private WindowManager.LayoutParams params;
     private boolean collapsed = false;
+    private ScreenCapture capture;
+    private HashMap<String, Long> lastSent = new HashMap<>();
+    public static int projResultCode = 0;
+    public static android.content.Intent projResultData = null;
     private int panelW, panelH, bubble;
 
     @Override
@@ -47,6 +60,92 @@ public class OverlayService extends Service {
         panelH = dp(430);
         bubble = dp(56);
         buildPanel();
+        startCapture();
+    }
+
+    private void startCapture() {
+        if (projResultData == null) {
+            pushState("التصوير مش مفعّل — دوس «اسمح بتصوير الشاشة» من التطبيق", false);
+            return;
+        }
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            MediaProjection mp = mpm.getMediaProjection(projResultCode, projResultData);
+            if (mp == null) { pushState("مش قادر أبدأ التصوير — جرّب تقفل النافذة وتفتحها تاني", false); return; }
+            capture = new ScreenCapture(this);
+            capture.start(mp, 1280, this::onFrame);
+            pushState("التصوير شغال — بستنى كارت يتكشف", true);
+        } catch (Exception e) {
+            pushState("التصوير وقع: " + e.getClass().getSimpleName(), false);
+        }
+    }
+
+    private void pushState(String text, boolean ok) {
+        if (web == null) return;
+        final String js = "window.onCaptureState && onCaptureState(" + jsStr(text) + "," + ok + ");";
+        web.post(() -> web.evaluateJavascript(js, null));
+    }
+
+    private static String jsStr(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\"";
+    }
+
+    private void onFrame(int[] argb, int w, int h) {
+        CardDetector.Result r = CardDetector.detect(argb, w, h);
+        if (r.black) { pushState("الفريم أسود — التصوير متوقف أو اللعبة بتحجب الشاشة", false); return; }
+
+        java.util.List<TableMap.Slot> slots = TableMap.map(r);
+        int found = 0;
+        for (TableMap.Slot s : slots) {
+            if (!s.card.faceUp) continue;
+            // ignore anything that lands on top of our own floating window
+            if (overlapsPanel(s.card, w, h)) continue;
+            found++;
+            String key = s.player + ":" + s.index;
+            long now = SystemClock.elapsedRealtime();
+            Long last = lastSent.get(key);
+            if (last != null && now - last < 1200) continue;
+            lastSent.put(key, now);
+
+            String dataUrl = cropToDataUrl(argb, w, h, s.card);
+            if (dataUrl == null) continue;
+            final String js = s.player < 0
+                    ? "window.onAutoGround && onAutoGround(" + jsStr(dataUrl) + ");"
+                    : "window.onAutoCard && onAutoCard(" + s.player + "," + s.index + "," + jsStr(dataUrl) + ");";
+            if (web != null) web.post(() -> web.evaluateJavascript(js, null));
+        }
+        if (found == 0) pushState("التصوير شغال — مفيش كارت مكشوف دلوقتي", true);
+        else pushState("الكشف شغال — لقيت " + found + " كارت مكشوف", true);
+    }
+
+    /** true when the detected card sits inside our own overlay window */
+    private boolean overlapsPanel(CardDetector.Card c, int fw, int fh) {
+        if (params == null) return false;
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        float k = fw / (float) dm.widthPixels;
+        int px = (int) (params.x * k), py = (int) (params.y * k);
+        int pw = (int) (params.width * k), ph = (int) (params.height * k);
+        int cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+        return cx >= px && cx <= px + pw && cy >= py && cy <= py + ph;
+    }
+
+    private String cropToDataUrl(int[] argb, int w, int h, CardDetector.Card c) {
+        try {
+            int x = Math.max(0, c.x), y = Math.max(0, c.y);
+            int cw = Math.min(c.w, w - x), ch = Math.min(c.h, h - y);
+            if (cw < 20 || ch < 20) return null;
+            int[] px = new int[cw * ch];
+            for (int yy = 0; yy < ch; yy++) {
+                System.arraycopy(argb, (y + yy) * w + x, px, yy * cw, cw);
+            }
+            Bitmap bmp = Bitmap.createBitmap(px, cw, ch, Bitmap.Config.ARGB_8888);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 78, out);
+            bmp.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void startInForeground() {
@@ -69,7 +168,11 @@ public class OverlayService extends Service {
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
                 .setOngoing(true);
-        startForeground(NOTIF_ID, b.build());
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        } else {
+            startForeground(NOTIF_ID, b.build());
+        }
     }
 
     private void buildPanel() {
@@ -217,6 +320,7 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        try { if (capture != null) capture.stop(); } catch (Exception ignored) {}
         try {
             if (web != null) { panel.removeView(web); web.destroy(); web = null; }
             if (panel != null && panel.isAttachedToWindow()) wm.removeView(panel);
